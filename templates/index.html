@@ -1,2 +1,174 @@
-<h1> Hello from my containerized Web App </h1>
 
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Text Analysis</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 40px auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+        }
+
+        h1, h2 {
+            color: #333;
+        }
+
+        .analysis-option {
+            margin: 12px 0;
+        }
+
+        button {
+            margin-top: 20px;
+            padding: 12px 20px;
+            background-color: #2563eb;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background-color: #1d4ed8;
+        }
+
+        .error {
+            color: red;
+            margin-top: 15px;
+        }
+
+        .results {
+            margin-top: 30px;
+            border-top: 1px solid #ddd;
+            padding-top: 20px;
+        }
+
+        li {
+            margin: 5px 0;
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <h1>Text Analysis Application</h1>
+
+    <p>Upload a text file and select the analyses you want to perform.</p>
+
+    <form method="POST" enctype="multipart/form-data">
+
+        <h3>1. Upload your text file</h3>
+
+        <input
+            type="file"
+            name="file"
+            accept=".txt,text/plain"
+            required
+        >
+
+        <h3>2. Select your analyses</h3>
+
+        <div class="analysis-option">
+            <label>
+                <input type="checkbox" name="analyses" value="statistics">
+                Calculate text statistics
+            </label>
+            <p>Mean, mode, range and standard deviation of sentence lengths.</p>
+        </div>
+
+        <div class="analysis-option">
+            <label>
+                <input type="checkbox" name="analyses" value="sentence_starts">
+                Top 30 sentence starters
+            </label>
+            <p>Find the 30 most frequently occurring sentence beginnings.</p>
+        </div>
+
+        <div class="analysis-option">
+            <label>
+                <input type="checkbox" name="analyses" value="frequent_words">
+                Top 50 most frequent words
+            </label>
+            <p>Identify the 50 most frequently occurring words.</p>
+        </div>
+
+        <button type="submit">Analyse Text</button>
+
+    </form>
+
+
+    {% if error %}
+        <p class="error">{{ error }}</p>
+    {% endif %}
+
+
+    {% if results %}
+
+        <div class="results">
+
+            <h2>Analysis Results</h2>
+
+            <p>File analysed: <strong>{{ filename }}</strong></p>
+
+
+            {% if results.statistics %}
+
+                <h3>Text Statistics</h3>
+
+                <ul>
+                    <li>Mean: {{ "%.2f"|format(results.statistics.mean) }}</li>
+                    <li>Mode: {{ results.statistics.mode }}</li>
+                    <li>Range: {{ results.statistics.range }}</li>
+                    <li>Standard Deviation: {{ "%.2f"|format(results.statistics.stdev) }}</li>
+                </ul>
+
+            {% endif %}
+
+
+            {% if results.sentence_starts %}
+
+                <h3>Top 30 Sentence Starters</h3>
+
+                <ol>
+                    {% for word in results.sentence_starts.top_30_sentence_starts %}
+                        <li>{{ word }}</li>
+                    {% endfor %}
+                </ol>
+
+            {% endif %}
+
+
+            {% if results.frequent_words %}
+
+                <h3>Top 50 Most Frequent Words</h3>
+
+                <ol>
+                    {% for word in results.frequent_words.top_50_words %}
+                        <li>{{ word }}</li>
+                    {% endfor %}
+                </ol>
+
+            {% endif %}
+
+        </div>
+
+    {% endif %}
+
+</div>
+
+</body>
+</html>
