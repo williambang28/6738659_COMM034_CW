@@ -1,18 +1,68 @@
-
 import os
-from flask import Flask, render_template, request
+import uuid
+import json
+import logging
+
+from flask import Flask, render_template, request, redirect, url_for
 from werkzeug.utils import secure_filename
 
-from text_analysis import (
-    calculate_statistics,
-    get_top_30_sentence_starts,
-    get_top_50_most_frequent_words
-)
+from google.cloud import storage, firestore, tasks_v2
+from google.protobuf import timestamp_pb2
+
 
 app = Flask(__name__)
 
-# Maximum upload size: 5 MB
-app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
+app.config['MAX_CONTENT_LENGTH'] = 25 * 1024 * 1024
+
+PROJECT_ID = os.environ['PROJECT_ID']
+REGION = os.environ.get('REGION', 'europe-west1')
+BUCKET_NAME = os.environ['BUCKET_NAME']
+QUEUE_NAME = os.environ['QUEUE_NAME']
+WORKER_URL = os.environ['WORKER_URL']
+TASK_SERVICE_ACCOUNT = os.environ['TASK_SERVICE_ACCOUNT']
+
+storage_client = storage.Client()
+db = firestore.Client(database="text-analytics-database")
+tasks_client = tasks_v2.CloudTasksClient()
+
+
+def create_task(batch_id, file_id, filename, blob_name, analyses):
+
+    parent = tasks_client.queue_path(
+        PROJECT_ID,
+        REGION,
+        QUEUE_NAME
+    )
+
+    payload = {
+        'batch_id': batch_id,
+        'file_id': file_id,
+        'filename': filename,
+        'blob_name': blob_name,
+        'analyses': analyses
+    }
+
+    task = {
+        'http_request': {
+            'http_method': tasks_v2.HttpMethod.POST,
+            'url': WORKER_URL + '/process',
+            'headers': {
+                'Content-Type': 'application/json'
+            },
+            'body': json.dumps(payload).encode(),
+            'oidc_token': {
+                'service_account_email': TASK_SERVICE_ACCOUNT,
+                'audience': WORKER_URL
+            }
+        }
+    }
+
+    return tasks_client.create_task(
+        request={
+            'parent': parent,
+            'task': task
+        }
+    )
 
 
 @app.route('/', methods=['GET', 'POST'])
@@ -21,66 +71,193 @@ def index():
     if request.method == 'GET':
         return render_template('index.html')
 
-    # Retrieve uploaded file
-    uploaded_file = request.files.get('file')
+    uploaded_files = request.files.getlist('files')
 
-    if not uploaded_file or uploaded_file.filename == '':
+    if not uploaded_files or not uploaded_files[0].filename:
         return render_template(
             'index.html',
-            error="Please upload a text file."
+            error='Please upload at least one text file.'
         )
 
-    # Check file extension
-    if not uploaded_file.filename.lower().endswith('.txt'):
+    analyses = request.form.getlist('analyses')
+
+    allowed_analyses = {
+        'statistics',
+        'sentence_starts',
+        'frequent_words'
+    }
+
+    if not analyses or not set(analyses).issubset(allowed_analyses):
         return render_template(
             'index.html',
-            error="Only .txt files are supported."
+            error='Please select at least one valid analysis.'
         )
 
-    # Retrieve selected analyses
-    selected_analyses = request.form.getlist('analyses')
-
-    if not selected_analyses:
+    if len(uploaded_files) > 20:
         return render_template(
             'index.html',
-            error="Please select at least one analysis."
+            error='You can upload a maximum of 20 files.'
         )
 
-    # Read uploaded file
-    try:
-        textfile = uploaded_file.read().decode('utf-8-sig')
-    except UnicodeDecodeError:
-        return render_template(
-            'index.html',
-            error="Unable to read file. Please upload a UTF-8 text file."
-        )
+    # Validate all files before creating the batch.
+    for uploaded_file in uploaded_files:
 
-    if not textfile.strip():
-        return render_template(
-            'index.html',
-            error="The uploaded file is empty."
-        )
+        if not uploaded_file.filename.lower().endswith('.txt'):
+            return render_template(
+                'index.html',
+                error='Only .txt files are supported.'
+            )
 
-    # Store results
-    results = {}
+        content = uploaded_file.read()
 
-    # Run selected analyses
-    if 'statistics' in selected_analyses:
-        results['statistics'] = calculate_statistics(textfile)
+        if not content:
+            return render_template(
+                'index.html',
+                error=f'{uploaded_file.filename} is empty.'
+            )
 
-    if 'sentence_starts' in selected_analyses:
-        results['sentence_starts'] = get_top_30_sentence_starts(textfile)
+        try:
+            content.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            return render_template(
+                'index.html',
+                error=f'{uploaded_file.filename} is not UTF-8.'
+            )
 
-    if 'frequent_words' in selected_analyses:
-        results['frequent_words'] = get_top_50_most_frequent_words(textfile)
+        uploaded_file.seek(0)
 
-    filename = secure_filename(uploaded_file.filename)
+    batch_id = str(uuid.uuid4())
+
+    batch_ref = db.collection('batches').document(batch_id)
+
+    batch_ref.set({
+        'batch_id': batch_id,
+        'total_files': len(uploaded_files),
+        'analyses': analyses,
+        'status': 'processing',
+        'created_at': firestore.SERVER_TIMESTAMP
+    })
+
+    bucket = storage_client.bucket(BUCKET_NAME)
+
+
+    for uploaded_file in uploaded_files:
+
+        file_id = str(uuid.uuid4())
+        filename = secure_filename(uploaded_file.filename)
+        blob_name = f'{batch_id}/{file_id}_{filename}'
+
+        file_ref = batch_ref.collection('files').document(file_id)
+
+        try:
+            # Record that this file is being uploaded.
+            file_ref.set({
+                'filename': filename,
+                'status': 'uploading'
+            })
+
+            # Upload file to Cloud Storage.
+            blob = bucket.blob(blob_name)
+            blob.upload_from_file(
+                uploaded_file,
+                content_type='text/plain'
+            )
+
+            # Record that the file is ready for processing.
+            file_ref.update({
+                'status': 'queued'
+            })
+
+            # Create an independent Cloud Task.
+            create_task(
+                batch_id,
+                file_id,
+                filename,
+                blob_name,
+                analyses
+            )
+
+        except Exception as error:
+
+            # Record the failure in Cloud Logging.
+            logging.exception(
+                "Failed to upload or queue file: %s",
+                filename
+            )
+
+            # Record the failure in Firestore.
+            try:
+                file_ref.set({
+                    'filename': filename,
+                    'status': 'failed',
+                    'error': str(error)
+                }, merge=True)
+
+            except Exception:
+                logging.exception(
+                    "Could not update Firestore for file: %s",
+                    filename
+                )
+
+
+    return redirect(
+        url_for('view_batch', batch_id=batch_id)
+    )
+
+
+@app.route('/batch/<batch_id>')
+def view_batch(batch_id):
+
+    batch = db.collection('batches').document(batch_id).get()
+
+    if not batch.exists:
+        return 'Batch not found', 404
 
     return render_template(
         'index.html',
-        results=results,
-        filename=filename
+        batch_id=batch_id
     )
+
+
+@app.route('/api/batch/<batch_id>')
+def batch_results(batch_id):
+
+    batch_ref = db.collection('batches').document(batch_id)
+
+    batch = batch_ref.get()
+
+    if not batch.exists:
+        return {'error': 'Batch not found'}, 404
+
+    batch_data = batch.to_dict()
+
+    files = []
+
+    for document in batch_ref.collection('files').stream():
+
+        file_data = document.to_dict()
+
+        files.append(file_data)
+
+    completed = sum(
+        1 for file in files
+        if file.get('status') in ('completed', 'failed')
+    )
+
+    total = batch_data['total_files']
+
+    if completed == total:
+        status = 'completed'
+    else:
+        status = 'processing'
+
+    return {
+        'batch_id': batch_id,
+        'status': status,
+        'total_files': total,
+        'completed_files': completed,
+        'files': files
+    }
 
 
 @app.route('/health')
@@ -92,13 +269,13 @@ def health():
 def file_too_large(error):
     return render_template(
         'index.html',
-        error="File is too large. Maximum upload size is 5 MB."
+        error='Maximum combined upload size is 25 MB.'
     ), 413
 
 
 if __name__ == '__main__':
     app.run(
-        debug=False,
         host='0.0.0.0',
-        port=int(os.environ.get('PORT', 8080))
+        port=int(os.environ.get('PORT', 8080)),
+        debug=False
     )

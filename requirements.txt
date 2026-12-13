@@ -1,3 +1,6 @@
 Flask
-numpy
 gunicorn
+numpy
+google-cloud-storage
+google-cloud-firestore
+google-cloud-tasks
