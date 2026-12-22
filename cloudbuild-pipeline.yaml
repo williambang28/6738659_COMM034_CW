@@ -1,0 +1,12 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.pipeline'
+      - '-t'
+      - 'europe-west1-docker.pkg.dev/t-monument-511716-g5/cloud-run-source-deploy/text-analysis-pipeline'
+      - '.'
+
+images:
+  - 'europe-west1-docker.pkg.dev/t-monument-511716-g5/cloud-run-source-deploy/text-analysis-pipeline'

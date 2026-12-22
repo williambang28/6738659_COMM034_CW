@@ -6,7 +6,7 @@ import logging
 from flask import Flask, render_template, request, redirect, url_for
 from werkzeug.utils import secure_filename
 
-from google.cloud import storage, firestore, tasks_v2
+from google.cloud import storage, firestore, tasks_v2, bigquery
 from google.protobuf import timestamp_pb2
 
 
@@ -24,7 +24,10 @@ TASK_SERVICE_ACCOUNT = os.environ['TASK_SERVICE_ACCOUNT']
 storage_client = storage.Client()
 db = firestore.Client(database="text-analytics-database")
 tasks_client = tasks_v2.CloudTasksClient()
+bigquery_client = bigquery.Client(project=PROJECT_ID)
 
+BIGQUERY_DATASET = 'text_analytics'
+BIGQUERY_TABLE = 'file_analyses'
 
 def create_task(batch_id, file_id, filename, blob_name, analyses):
 
@@ -259,6 +262,76 @@ def batch_results(batch_id):
         'files': files
     }
 
+@app.route('/report')
+def report():
+
+    table = f'{PROJECT_ID}.{BIGQUERY_DATASET}.{BIGQUERY_TABLE}'
+
+    # Overall statistics across exported files.
+    summary_query = f"""
+        SELECT
+            COUNT(*) AS total_files,
+            AVG(mean) AS average_mean,
+            AVG(stdev) AS average_stdev,
+            AVG(sentence_length_range) AS average_range
+        FROM `{table}`
+    """
+
+    summary = list(bigquery_client.query(summary_query).result())[0]
+
+    # Most common sentence starts across per-file top-30 lists.
+    sentence_query = f"""
+        SELECT
+            sentence_start,
+            COUNT(*) AS occurrences
+        FROM `{table}`,
+        UNNEST(top_30_sentence_starts) AS sentence_start
+        GROUP BY sentence_start
+        ORDER BY occurrences DESC
+        LIMIT 10
+    """
+
+    sentence_starts = list(
+        bigquery_client.query(sentence_query).result()
+    )
+
+    # Most common words across per-file top-50 lists.
+    word_query = f"""
+        SELECT
+            word,
+            COUNT(*) AS occurrences
+        FROM `{table}`,
+        UNNEST(top_50_words) AS word
+        GROUP BY word
+        ORDER BY occurrences DESC
+        LIMIT 10
+    """
+
+    frequent_words = list(
+        bigquery_client.query(word_query).result()
+    )
+
+    # Breakdown of cache usage.
+    cache_query = f"""
+        SELECT
+            cache_status,
+            COUNT(*) AS total
+        FROM `{table}`
+        GROUP BY cache_status
+        ORDER BY total DESC
+    """
+
+    cache_breakdown = list(
+        bigquery_client.query(cache_query).result()
+    )
+
+    return render_template(
+        'report.html',
+        summary=summary,
+        sentence_starts=sentence_starts,
+        frequent_words=frequent_words,
+        cache_breakdown=cache_breakdown
+    )
 
 @app.route('/health')
 def health():

@@ -58,6 +58,10 @@
 
     <h1>Text Analysis Application</h1>
 
+    <p>
+        <a href="{{ url_for('report') }}">View Analytics Report</a>
+    </p>
+
     {% if error %}
         <p class="error">{{ error }}</p>
     {% endif %}

@@ -1,0 +1,189 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Text Analytics Report</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f4f4;
+            margin: 0;
+            padding: 30px 15px;
+            color: #333;
+        }
+
+        .container {
+            max-width: 900px;
+            margin: auto;
+            background: white;
+            padding: 30px;
+            border-radius: 8px;
+        }
+
+        h1, h2 {
+            color: #222;
+        }
+
+        .summary {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 15px;
+            margin: 20px 0 30px;
+        }
+
+        .metric {
+            background: #f0f4f8;
+            padding: 18px;
+            border-radius: 6px;
+        }
+
+        .metric h3 {
+            margin: 0 0 10px;
+            font-size: 14px;
+            color: #555;
+        }
+
+        .metric p {
+            margin: 0;
+            font-size: 24px;
+            font-weight: bold;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 15px 0 30px;
+        }
+
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+
+        th {
+            background: #f0f4f8;
+        }
+
+        .back-link {
+            display: inline-block;
+            margin-top: 15px;
+            color: #2563eb;
+            text-decoration: none;
+        }
+
+        .back-link:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+
+        <h1>Text Analytics Report</h1>
+        <p>Aggregated insights from completed file analyses stored in BigQuery.</p>
+
+        <h2>Overall Statistics</h2>
+
+        <div class="summary">
+            <div class="metric">
+                <h3>Total Exported Files</h3>
+                <p>{{ summary.total_files }}</p>
+            </div>
+
+            <div class="metric">
+                <h3>Average File Mean</h3>
+                <p>{{ "%.2f"|format(summary.average_mean or 0) }}</p>
+            </div>
+
+            <div class="metric">
+                <h3>Average Standard Deviation</h3>
+                <p>{{ "%.2f"|format(summary.average_stdev or 0) }}</p>
+            </div>
+
+            <div class="metric">
+                <h3>Average Sentence Length Range</h3>
+                <p>{{ "%.2f"|format(summary.average_range or 0) }}</p>
+            </div>
+        </div>
+
+        <h2>Top 10 Sentence Starts</h2>
+        <p>Most common sentence starts across the per-file top-30 lists.</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Sentence Start</th>
+                    <th>Occurrences in Lists</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in sentence_starts %}
+                <tr>
+                    <td>{{ item.sentence_start }}</td>
+                    <td>{{ item.occurrences }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="2">No sentence-start data available.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <h2>Top 10 Frequent Words</h2>
+        <p>Most common words across the per-file top-50 lists.</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Word</th>
+                    <th>Occurrences in Lists</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in frequent_words %}
+                <tr>
+                    <td>{{ item.word }}</td>
+                    <td>{{ item.occurrences }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="2">No frequent-word data available.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <h2>Cache Usage Breakdown</h2>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Cache Status</th>
+                    <th>Number of Files</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in cache_breakdown %}
+                <tr>
+                    <td>{{ item.cache_status or "Unknown" }}</td>
+                    <td>{{ item.total }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="2">No cache data available.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <a href="/" class="back-link">Back to file analysis</a>
+
+    </div>
+</body>
+</html>
