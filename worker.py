@@ -1,5 +1,11 @@
 import os
 import logging
+import hashlib
+import time
+import uuid
+import threading
+
+from datetime import datetime, timedelta, timezone
 
 from flask import Flask, request, jsonify
 
@@ -49,6 +55,190 @@ def analyse_text(text, analyses):
 
     return results
 
+def claim_cache(content_hash, requested_analyses, owner):
+
+    cache_ref = (
+        db.collection('analysis_cache')
+        .document(content_hash)
+    )
+
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def claim_transaction(transaction):
+
+        document = cache_ref.get(transaction=transaction)
+
+        now = datetime.now(timezone.utc)
+
+        if document.exists:
+
+            cached_data = document.to_dict()
+            cached_results = cached_data.get('results', {})
+
+            missing_analyses = [
+                analysis for analysis in requested_analyses
+                if analysis not in cached_results
+            ]
+
+            # Everything requested is already cached.
+            if not missing_analyses:
+                return 'cached', cached_results
+
+            # Another worker currently owns this hash.
+            lease = cached_data.get('lease_expires_at')
+
+            if (
+                cached_data.get('status') == 'processing'
+                and lease
+                and lease > now
+                and cached_data.get('lock_owner') != owner
+            ):
+                return 'busy', cached_results
+
+            # No active owner, or the previous lease expired.
+            transaction.set(cache_ref, {
+                'status': 'processing',
+                'lock_owner': owner,
+                'lease_expires_at': now + timedelta(minutes=2),
+                'updated_at': firestore.SERVER_TIMESTAMP
+            }, merge=True)
+
+            return 'claimed', cached_results
+
+        # First worker to create this cache entry claims it.
+        transaction.create(cache_ref, {
+            'content_hash': content_hash,
+            'status': 'processing',
+            'lock_owner': owner,
+            'lease_expires_at': now + timedelta(minutes=2),
+            'results': {},
+            'created_at': firestore.SERVER_TIMESTAMP
+        })
+
+        return 'claimed', {}
+
+    return cache_ref, claim_transaction(transaction)
+
+def wait_for_cache(content_hash, requested_analyses, owner):
+
+    start_time = time.time()
+
+    while time.time() - start_time < 240:
+
+        cache_ref, (status, cached_results) = claim_cache(
+            content_hash,
+            requested_analyses,
+            owner
+        )
+
+        if status == 'cached':
+            return cache_ref, cached_results, True
+
+        if status == 'claimed':
+            return cache_ref, cached_results, False
+
+        # Another worker owns the cache entry.
+        time.sleep(2)
+
+    raise TimeoutError(
+        'Timed out waiting for another worker to finish analysis.'
+    )
+
+def save_cache_results(cache_ref, owner, combined_results):
+
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def save_transaction(transaction):
+
+        document = cache_ref.get(transaction=transaction)
+
+        if not document.exists:
+            raise RuntimeError('Cache document disappeared.')
+
+        cached_data = document.to_dict()
+
+        if cached_data.get('lock_owner') != owner:
+            raise RuntimeError(
+                'Worker no longer owns the cache lock.'
+            )
+
+        transaction.update(cache_ref, {
+            'status': 'completed',
+            'results': combined_results,
+            'updated_at': firestore.SERVER_TIMESTAMP,
+            'lock_owner': firestore.DELETE_FIELD,
+            'lease_expires_at': firestore.DELETE_FIELD
+        })
+
+    save_transaction(transaction)
+
+def release_cache_lock(cache_ref, owner):
+
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def release_transaction(transaction):
+
+        document = cache_ref.get(transaction=transaction)
+
+        if not document.exists:
+            return
+
+        cached_data = document.to_dict()
+
+        # Only the current owner can release the lock.
+        if cached_data.get('lock_owner') == owner:
+
+            transaction.update(cache_ref, {
+                'status': 'completed'
+                if cached_data.get('results')
+                else 'failed',
+                'lock_owner': firestore.DELETE_FIELD,
+                'lease_expires_at': firestore.DELETE_FIELD,
+                'updated_at': firestore.SERVER_TIMESTAMP
+            })
+
+    release_transaction(transaction)
+
+def renew_cache_lease(cache_ref, owner, stop_event):
+
+    while not stop_event.wait(30):
+
+        transaction = db.transaction()
+
+        @firestore.transactional
+        def renew_transaction(transaction):
+
+            document = cache_ref.get(transaction=transaction)
+
+            if not document.exists:
+                return False
+
+            cached_data = document.to_dict()
+
+            if cached_data.get('lock_owner') != owner:
+                return False
+
+            transaction.update(cache_ref, {
+                'lease_expires_at': (
+                    datetime.now(timezone.utc)
+                    + timedelta(minutes=2)
+                )
+            })
+
+            return True
+
+        try:
+            if not renew_transaction(transaction):
+                logging.warning(
+                    "Cache lease lost for %s", cache_ref.id
+                )
+                return
+
+        except Exception:
+            logging.exception("Failed to renew cache lease.")
 
 @app.route('/process', methods=['POST'])
 def process_file():
@@ -67,7 +257,10 @@ def process_file():
         .collection('files')
         .document(file_id)
     )
-
+    
+    cache_ref = None
+    owner = None
+    
     try:
 
         # Retrieve file from Cloud Storage.
@@ -81,13 +274,86 @@ def process_file():
         if not text.strip():
             raise ValueError('The uploaded file is empty.')
 
-        # Perform the selected analyses.
-        results = analyse_text(text, analyses)
+        # Calculate the SHA-256 hash of the original file contents.
+        content_hash = hashlib.sha256(content).hexdigest()
 
-        # Save results to Firestore.
+        # Generate a unique ID for this worker.
+        owner = str(uuid.uuid4())
+
+        # Attempt to claim the cache entry or retrieve existing results.
+        cache_ref, cached_results, cache_hit = wait_for_cache(
+            content_hash,
+            analyses,
+            owner
+        )
+
+        if cache_hit:
+
+            # All requested analyses were already cached.
+            combined_results = cached_results
+            cache_status = 'cached'
+
+        else:
+
+            # Identify analyses that are not already cached.
+            missing_analyses = [
+                analysis for analysis in analyses
+                if analysis not in cached_results
+            ]
+
+            # Start renewing the cache lease during analysis.
+            stop_event = threading.Event()
+
+            heartbeat = threading.Thread(
+                target=renew_cache_lease,
+                args=(cache_ref, owner, stop_event),
+                daemon=True
+            )
+
+            heartbeat.start()
+
+            try:
+
+                # Perform only the missing analyses.
+                new_results = analyse_text(text, missing_analyses)
+
+            finally:
+
+                # Stop renewing once analysis finishes.
+                stop_event.set()
+                heartbeat.join()
+
+            # Combine cached and newly calculated results.
+            combined_results = {
+                **cached_results,
+                **new_results
+            }
+
+            # Save the results and release the cache lock.
+            save_cache_results(
+                cache_ref,
+                owner,
+                combined_results
+            )
+
+            cache_status = (
+                'partially_cached'
+                if cached_results
+                else 'analysed'
+            )
+
+        # Only return the analyses requested for this upload.
+        results = {
+            analysis: combined_results[analysis]
+            for analysis in analyses
+        }
+
+        # Save results against this individual uploaded file.
         file_ref.set({
             'filename': filename,
             'status': 'completed',
+            'content_hash': content_hash,
+            'cache_status': cache_status,
             'results': results
         })
 
@@ -97,6 +363,13 @@ def process_file():
         }), 200
 
     except (UnicodeDecodeError, ValueError) as error:
+
+        # Release the cache lock if this worker owns it.
+        if cache_ref is not None and owner is not None:
+            try:
+                release_cache_lock(cache_ref, owner)
+            except Exception:
+                logging.exception("Failed to release cache lock.")
 
         file_ref.set({
             'filename': filename,
@@ -109,9 +382,15 @@ def process_file():
             'status': 'failed',
             'error': str(error)
         }), 200
-        
     
     except Exception as error:
+
+        # Release the cache lock if this worker owns it.
+        if cache_ref is not None and owner is not None:
+            try:
+                release_cache_lock(cache_ref, owner)
+            except Exception:
+                logging.exception("Failed to release cache lock.")
 
         # Find out whether this is the first attempt or the retry.
         retry_count = int(

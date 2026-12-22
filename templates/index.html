@@ -162,9 +162,25 @@
 
                         const status = document.createElement('p');
                         status.textContent = `Status: ${file.status}`;
-
+                                            
                         card.appendChild(title);
                         card.appendChild(status);
+                                            
+                        if (file.cache_status) {
+                        
+                            const cacheStatus = document.createElement('p');
+                        
+                            const cacheMessages = {
+                                'analysed': 'Analysis performed — new results saved to cache.',
+                                'cached': 'Cached results used — analysis skipped.',
+                                'partially_cached': 'Partial cache hit — only missing analyses performed.'
+                            };
+                        
+                            cacheStatus.textContent =
+                                cacheMessages[file.cache_status] || file.cache_status;
+                        
+                            card.appendChild(cacheStatus);
+                        }
 
                         if (file.status === 'failed') {
 
