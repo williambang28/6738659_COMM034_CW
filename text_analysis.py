@@ -3,6 +3,25 @@ import re
 import numpy as np
 from collections import Counter
 
+STOP_WORDS = {
+    "i", "me", "my", "myself", "we", "our", "ours", "ourselves",
+    "you", "your", "yours", "yourself", "yourselves", "he", "him",
+    "his", "himself", "she", "her", "hers", "herself", "it", "its",
+    "itself", "they", "them", "their", "theirs", "themselves",
+    "what", "which", "who", "whom", "this", "that", "these", "those",
+    "am", "is", "are", "was", "were", "be", "been", "being", "have",
+    "has", "had", "having", "do", "does", "did", "doing", "a", "an",
+    "the", "and", "but", "if", "or", "because", "as", "until", "while",
+    "of", "at", "by", "for", "with", "about", "against", "between",
+    "into", "through", "during", "before", "after", "above", "below",
+    "to", "from", "up", "down", "in", "out", "on", "off", "over",
+    "under", "again", "further", "then", "once", "here", "there",
+    "when", "where", "why", "how", "all", "any", "both", "each",
+    "few", "more", "most", "other", "some", "such", "no", "nor",
+    "not", "only", "own", "same", "so", "than", "too", "very",
+    "s", "t", "can", "will", "just", "don", "should", "now"
+}
+
 
 def split_sentences(textfile):
     """Split text into non-empty sentences."""
@@ -51,12 +70,21 @@ def get_top_30_sentence_starts(textfile):
     }
 
 
+
 def get_top_50_most_frequent_words(textfile):
 
     if not textfile or not textfile.strip():
         return None
 
     words = get_words(textfile)
+
+    # Split contractions into individual tokens and remove stop words.
+    words = [
+        part
+        for word in words
+        for part in word.split("'")
+        if part and part not in STOP_WORDS
+    ]
 
     counts = Counter(words)
 
