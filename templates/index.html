@@ -223,22 +223,29 @@
                             }
 
                             function addList(titleText, values) {
-
+                            
                                 if (!values) return;
-
+                            
                                 const heading = document.createElement('h4');
                                 heading.textContent = titleText;
-
+                            
                                 const list = document.createElement('ol');
-
-                                values.forEach(word => {
-
+                            
+                                values.forEach(entry => {
+                                
                                     const item = document.createElement('li');
-                                    item.textContent = word;
+                                
+                                    if (typeof entry === 'object' && entry !== null) {
+                                        item.textContent = `${entry.word} (${entry.count})`;
+                                    } else {
+                                        // Support older cached results stored as plain strings.
+                                        item.textContent = entry;
+                                    }
+                                
                                     list.appendChild(item);
-
+                                
                                 });
-
+                            
                                 card.appendChild(heading);
                                 card.appendChild(list);
                             }

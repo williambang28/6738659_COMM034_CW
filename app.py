@@ -27,7 +27,8 @@ tasks_client = tasks_v2.CloudTasksClient()
 bigquery_client = bigquery.Client(project=PROJECT_ID)
 
 BIGQUERY_DATASET = 'text_analytics'
-BIGQUERY_TABLE = 'file_analyses'
+BIGQUERY_TABLE = 'file_analyses_v2'
+BIGQUERY_FREQUENCY_TABLE = 'file_token_frequencies'
 
 def create_task(batch_id, file_id, filename, blob_name, analyses):
 
@@ -266,6 +267,9 @@ def batch_results(batch_id):
 def report():
 
     table = f'{PROJECT_ID}.{BIGQUERY_DATASET}.{BIGQUERY_TABLE}'
+    frequency_table = (
+        f'{PROJECT_ID}.{BIGQUERY_DATASET}.{BIGQUERY_FREQUENCY_TABLE}'
+    )
 
     # Overall statistics across exported files.
     summary_query = f"""
@@ -277,16 +281,18 @@ def report():
         FROM `{table}`
     """
 
-    summary = list(bigquery_client.query(summary_query).result())[0]
+    summary = list(
+        bigquery_client.query(summary_query).result()
+    )[0]
 
-    # Most common sentence starts across per-file top-30 lists.
+    # Exact corpus-wide sentence starter frequencies.
     sentence_query = f"""
         SELECT
-            sentence_start,
-            COUNT(*) AS occurrences
-        FROM `{table}`,
-        UNNEST(top_30_sentence_starts) AS sentence_start
-        GROUP BY sentence_start
+            token AS sentence_start,
+            SUM(`count`) AS occurrences
+        FROM `{frequency_table}`
+        WHERE frequency_type = 'sentence_start'
+        GROUP BY token
         ORDER BY occurrences DESC
         LIMIT 10
     """
@@ -295,14 +301,14 @@ def report():
         bigquery_client.query(sentence_query).result()
     )
 
-    # Most common words across per-file top-50 lists.
+    # Exact corpus-wide word frequencies.
     word_query = f"""
         SELECT
-            word,
-            COUNT(*) AS occurrences
-        FROM `{table}`,
-        UNNEST(top_50_words) AS word
-        GROUP BY word
+            token AS word,
+            SUM(`count`) AS occurrences
+        FROM `{frequency_table}`
+        WHERE frequency_type = 'word'
+        GROUP BY token
         ORDER BY occurrences DESC
         LIMIT 10
     """

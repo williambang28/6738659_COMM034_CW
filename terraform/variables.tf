@@ -61,7 +61,7 @@ variable "worker_image" {
 
 variable "pipeline_image" {
   type    = string
-  default = "europe-west1-docker.pkg.dev/t-monument-511716-g5/cloud-run-source-deploy/text-analysis-pipeline"
+  default = "europe-west1-docker.pkg.dev/t-monument-511716-g5/cloud-run-source-deploy/text-analysis-pipeline@sha256:732806c4827b5bf87bd8e2af8532cad2aa9debc9e87f8995755870c8051bc514"
 }
 
 variable "scheduler_service_account" {

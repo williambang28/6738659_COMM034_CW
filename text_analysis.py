@@ -6,7 +6,7 @@ from collections import Counter
 STOP_WORDS = {
     "i", "me", "my", "myself", "we", "our", "ours", "ourselves",
     "you", "your", "yours", "yourself", "yourselves", "he", "him",
-    "his", "himself", "she", "her", "hers", "herself", "it", "its",
+    "his", "himself", "she", "her", "herself", "it", "its",
     "itself", "they", "them", "their", "theirs", "themselves",
     "what", "which", "who", "whom", "this", "that", "these", "those",
     "am", "is", "are", "was", "were", "be", "been", "being", "have",
@@ -38,6 +38,7 @@ def get_words(text):
     """Extract words, ignoring punctuation and case."""
     return re.findall(r"[a-zA-Z]+(?:'[a-zA-Z]+)?", text.lower())
 
+
 def get_top_30_sentence_starts(textfile):
 
     if not textfile or not textfile.strip():
@@ -56,13 +57,13 @@ def get_top_30_sentence_starts(textfile):
     counts = Counter(sentence_starts)
 
     top_30 = [
-        word for word, count in counts.most_common(30)
+        {'word': word, 'count': count}
+        for word, count in counts.most_common(30)
     ]
 
     return {
         'top_30_sentence_starts': top_30
     }
-
 
 
 def get_top_50_most_frequent_words(textfile):
@@ -83,7 +84,8 @@ def get_top_50_most_frequent_words(textfile):
     counts = Counter(words)
 
     top_50 = [
-        word for word, count in counts.most_common(50)
+        {'word': word, 'count': count}
+        for word, count in counts.most_common(50)
     ]
 
     return {
