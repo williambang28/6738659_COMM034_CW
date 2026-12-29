@@ -38,12 +38,6 @@ def get_words(text):
     """Extract words, ignoring punctuation and case."""
     return re.findall(r"[a-zA-Z]+(?:'[a-zA-Z]+)?", text.lower())
 
-
-def is_valid_word(word):
-    """Check whether a string contains only letters."""
-    return bool(re.fullmatch(r'[a-zA-Z]+', word))
-
-
 def get_top_30_sentence_starts(textfile):
 
     if not textfile or not textfile.strip():
